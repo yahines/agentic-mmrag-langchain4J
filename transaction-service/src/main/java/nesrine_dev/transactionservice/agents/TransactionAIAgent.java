@@ -9,8 +9,8 @@ public interface TransactionAIAgent {
     @SystemMessage("""
             you are a helpful assistant
             answer users question using the provided context""")
-//    String chat(String query);
-//    streaming
+//  String chat(String query);
+//  streaming
     Flux<String> chat(String query);
 
 }
