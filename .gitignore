@@ -40,3 +40,6 @@ build/
 /CLAUDE.md
 /.idea/
 /commandes.md
+
+### resources ###
+/transaction-service/src/main/resources/docs/

@@ -16,33 +16,6 @@ This is a learning/training project exploring **agentic multimodal RAG** using *
 OPENAI_API_KEY=<your key>
 ```
 
-## Commands
-
-### Transaction Service (Spring Boot)
-```powershell
-cd transaction-service
-./mvnw spring-boot:run          # starts on port 8090
-./mvnw test                     # run all tests
-./mvnw test -Dtest=ClassName    # run a single test class
-./mvnw clean package            # build JAR
-```
-H2 console available at `http://localhost:8090/h2-console` when running (JDBC URL: `jdbc:h2:mem:transactions-db`).
-
-### Angular UI
-```powershell
-cd agentic-ui
-npm install                     # first time only
-npm start                       # dev server at http://localhost:4200
-npm test                        # Karma/Jasmine unit tests
-npm run build                   # production build to dist/
-```
-
-### Root Agentic Module
-```powershell
-mvn compile
-mvn exec:java -Dexec.mainClass="nesrine_dev.Main"
-```
-
 ## Docker
 
 ### Fichiers
