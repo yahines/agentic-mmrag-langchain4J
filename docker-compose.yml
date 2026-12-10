@@ -1,0 +1,49 @@
+services:
+
+  pgvector:
+    container_name: mmragdb
+    image: 'pgvector/pgvector:pg16'
+    environment:
+      - 'POSTGRES_DB=agenticRagDb'
+      - 'POSTGRES_PASSWORD=1234'
+      - 'POSTGRES_USER=admin'
+    volumes:
+      - agentic_rag_chatbot_data:/var/lib/postgresql/data
+    ports:
+      - '5432:5432'
+    networks:
+      - agentic-rag-chatbot-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d agenticRagDb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  transaction-service:
+    container_name: transaction-service
+    build:
+      context: ./transaction-service
+      dockerfile: Dockerfile
+    image: transaction-service:latest
+    ports:
+      - '8090:8090'
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://mmragdb:5432/agenticRagDb
+      - SPRING_DATASOURCE_USERNAME=admin
+      - SPRING_DATASOURCE_PASSWORD=1234
+      - SPRING_JPA_HIBERNATE_DDL_AUTO=create
+      - PGVECTOR_HOST=mmragdb
+    depends_on:
+#      - pgvector
+      pgvector:
+        condition: service_healthy  # ← attend que PostgreSQL soit vraiment prêt
+    networks:
+      - agentic-rag-chatbot-net
+
+volumes:
+  agentic_rag_chatbot_data:
+
+networks:
+  agentic-rag-chatbot-net:
+    driver: bridge

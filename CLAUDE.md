@@ -43,6 +43,162 @@ mvn compile
 mvn exec:java -Dexec.mainClass="nesrine_dev.Main"
 ```
 
+## Docker
+
+### Fichiers
+- `docker-compose.yml` — pgvector + transaction-service (réseau `agentic-rag-chatbot-net`)
+- `docker-compose-pgvector.yml` — pgvector seul (pour développement local)
+- `transaction-service/Dockerfile` — image Spring Boot basée sur `eclipse-temurin:21-jre-alpine`
+
+### Configuration requise
+Créer un fichier `.env` à la racine :
+```
+OPENAI_API_KEY=sk-your-api-key-here
+```
+
+### Lancer pgvector seul
+```powershell
+docker compose -f docker-compose-pgvector.yml up -d
+```
+
+### Lancer la stack complète (pgvector + transaction-service)
+```powershell
+# 1. Builder le JAR
+cd transaction-service
+./mvnw clean package -DskipTests
+
+# 2. Lancer les deux services
+cd ..
+docker compose up --build
+```
+
+### Dockerfile multi-stage (build automatique du JAR)
+
+Pour éviter de lancer `mvnw clean package` manuellement, utiliser un Dockerfile multi-stage :
+
+```dockerfile
+# Stage 1 : build du JAR
+FROM maven:3.9-eclipse-temurin-21 AS builder
+WORKDIR /build
+COPY pom.xml .
+COPY src ./src
+RUN mvn clean package -DskipTests
+
+# Stage 2 : image finale légère
+FROM eclipse-temurin:21-jre-alpine
+WORKDIR /app
+COPY --from=builder /build/target/transaction-service-*.jar app.jar
+EXPOSE 8090
+ENTRYPOINT ["java", "-jar", "app.jar"]
+```
+
+`docker compose up --build` fait alors tout en une seule commande :
+
+| Étape | Outil | Ce qui se passe |
+|---|---|---|
+| `compile` | Maven (stage 1) | Compile les `.java` → `.class` |
+| `package` | Maven (stage 1) | Package les `.class` → `.jar` |
+| `image` | Docker (stage 2) | Copie le `.jar` dans une image légère Alpine |
+| `run` | Docker Compose | Lance les conteneurs pgvector + transaction-service |
+
+### Builder l'image seule
+```powershell
+cd transaction-service
+docker build -t transaction-service .
+```
+
+### Lancer un conteneur depuis l'image
+```powershell
+docker run -p 8090:8090 -e OPENAI_API_KEY=sk-... transaction-service
+```
+
+### Flux complet
+```
+Dockerfile
+    ↓  docker build
+Image (transaction-service:latest)
+    ↓  docker run / docker compose up
+Conteneur (transaction-service)
+```
+
+### Commandes utiles
+```powershell
+docker images                        # lister les images
+docker ps                            # conteneurs actifs
+docker logs transaction-service      # logs du service
+docker compose down                  # arrêter les services
+docker compose down -v               # arrêter + supprimer les volumes
+```
+
+### pgvector
+- Container : `mmragdb`
+- Base : `agenticRagDb`, user : `admin`, password : `1234`
+- Port : `5432`
+- Volume persistant : `agentic_rag_chatbot_data`
+- Dans le réseau Docker, l'URL JDBC est : `jdbc:postgresql://mmragdb:5432/agenticRagDb`
+
+## Problème & Solution — Double connexion PostgreSQL
+
+### Contexte de l'erreur
+
+Au démarrage du conteneur `transaction-service`, l'erreur suivante apparaît :
+
+```
+Caused by: org.postgresql.util.PSQLException: Connection to localhost:5432 refused
+at PgVectorEmbeddingStore.initTable(AIConfig.java:47)
+```
+
+**Cause :** il existe deux connexions PostgreSQL distinctes dans l'application :
+
+| Connexion | Configurée par | Utilisée pour |
+|---|---|---|
+| `SPRING_DATASOURCE_URL` | Spring Boot (auto-config) | Entité `Transaction` (JPA/Hibernate) |
+| `PgVectorEmbeddingStore.builder().host(...)` | LangChain4J (manuel dans `AIConfig.java`) | Stockage des embeddings |
+
+`SPRING_DATASOURCE_URL` est lue automatiquement par Spring Boot pour JPA/Hibernate, mais `PgVectorEmbeddingStore` est construit manuellement avec son propre `host` hardcodé à `localhost` — il ne lit pas `SPRING_DATASOURCE_URL`.
+
+### Fix intermédiaire appliqué (configuration actuelle)
+
+En attendant la solution propre, un `@Value` a été ajouté dans `AIConfig.java` pour rendre le host configurable :
+
+```java
+@Value("${pgvector.host:localhost}")
+private String pgvectorHost;
+```
+
+Et dans `docker-compose.yml` :
+```yaml
+- PGVECTOR_HOST=mmragdb
+```
+
+| Contexte | Valeur de `pgvector.host` |
+|---|---|
+| Local (`mvnw spring-boot:run`) | `localhost` (valeur par défaut) |
+| Docker Compose | `mmragdb` (via `PGVECTOR_HOST`) |
+
+### Solution propre — Réutiliser le bean DataSource de Spring
+
+Passer le bean `DataSource` directement à `PgVectorEmbeddingStore` :
+
+```java
+@Bean
+EmbeddingStore<TextSegment> embeddingStore(EmbeddingModel embeddingModel, DataSource dataSource) {
+    return PgVectorEmbeddingStore.builder()
+            .datasource(dataSource)   // réutilise la connexion Spring
+            .table("data_vs")
+            .dimension(embeddingModel.dimension())
+            .dropTableFirst(true)
+            .build();
+}
+```
+
+| | Approche actuelle (`host` hardcodé) | Approche `DataSource` |
+|---|---|---|
+| Config connexion | Dupliquée (Spring + AIConfig) | Une seule (`SPRING_DATASOURCE_URL`) |
+| Variable Docker | `PGVECTOR_HOST` + `SPRING_DATASOURCE_URL` | `SPRING_DATASOURCE_URL` suffit |
+| Maintenance | 2 endroits à modifier | 1 seul endroit |
+| Spring Boot idiomatique | ❌ | ✅ |
+
 ## Architecture
 
 ### Transaction Service (`transaction-service/`)
