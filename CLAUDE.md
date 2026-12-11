@@ -110,6 +110,42 @@ docker compose down -v               # arrêter + supprimer les volumes
 - Volume persistant : `agentic_rag_chatbot_data`
 - Dans le réseau Docker, l'URL JDBC est : `jdbc:postgresql://mmragdb:5432/agenticRagDb`
 
+### Adminer — Interface web pour PostgreSQL
+
+Adminer est un outil d'administration de base de données accessible depuis le navigateur, ajouté au `docker-compose.yml`.
+
+**Lancer Adminer seul (si pgvector tourne déjà)**
+```powershell
+docker compose up adminer -d
+```
+
+**Accès** : http://localhost:8080
+
+**Identifiants de connexion :**
+
+| Champ | Valeur |
+|---|---|
+| Système | PostgreSQL |
+| Serveur | `mmragdb` |
+| Utilisateur | `admin` |
+| Mot de passe | `1234` |
+| Base de données | `agenticRagDb` |
+
+> Le serveur doit être `mmragdb` (nom du container) et non `localhost`, car Adminer communique à l'intérieur du réseau Docker `agentic-rag-chatbot-net`.
+
+**Configuration dans `docker-compose.yml` :**
+```yaml
+adminer:
+  container_name: adminer
+  image: adminer:latest
+  ports:
+    - '8080:8080'
+  networks:
+    - agentic-rag-chatbot-net
+  depends_on:
+    - pgvector
+```
+
 ## Problème & Solution — Double connexion PostgreSQL
 
 ### Contexte de l'erreur
@@ -172,6 +208,18 @@ EmbeddingStore<TextSegment> embeddingStore(EmbeddingModel embeddingModel, DataSo
 | Maintenance | 2 endroits à modifier | 1 seul endroit |
 | Spring Boot idiomatique | ❌ | ✅ |
 
+## RAG — Chunking Strategy
+
+Valeurs recommandées pour `DocumentSplitters.recursive(chunkSize, overlap, tokenizer)` :
+
+| Document | Chunk size | Overlap |
+|---|---|---|
+| CV / fiche courte | 300–500 | 50 |
+| Rapport / PDF dense | 800–1200 | 100–150 |
+| Documentation technique | 500–800 | 80–100 |
+
+Règle générale : un chunk doit contenir **une idée complète**. Des chunks trop petits (< 200 tokens) perdent leur contexte sémantique et dégradent la qualité du retrieval. L'overlap doit toujours être inférieur au chunk size.
+
 ## Architecture
 
 ### Transaction Service (`transaction-service/`)
@@ -194,6 +242,20 @@ EmbeddingStore<TextSegment> embeddingStore(EmbeddingModel embeddingModel, DataSo
 - H2 in-memory by default; PostgreSQL block commented out in `application.properties`
 - `TransactionRepository` has two custom finders: `findByAccountId` and `findByStatus`
 - Switching to PostgreSQL: uncomment the datasource block in `application.properties`
+
+**Multimodal RAG — pipeline `loadDataIntoVectorStore` (`AIConfig.java`)**
+
+Traite un PDF page par page avec deux passes :
+
+| Passe | Contenu | Stratégie |
+|---|---|---|
+| TEXTE | texte brut de la page | splitter récursif (500 tokens, overlap 50) → embed → pgvector |
+| IMAGES | XObjects de la page | rendu PNG → base64 → description GPT-4o vision → embed → pgvector |
+
+- Le texte est ingéré **page par page** (évite de tout garder en mémoire).
+- Les descriptions d'images sont **batch-ingérées** après la boucle : un seul appel au vector store pour toutes les images, au lieu d'un appel par image — réduit les round-trips réseau vers pgvector.
+- Metadata `page` + `type` (`text` ou `image`) attachée à chaque chunk pour citer la source lors de la retrieval.
+- `getInputStream()` utilisé à la place de `getFile()` : fonctionne dans un JAR Spring Boot (`getFile()` échoue quand la ressource est bundlée).
 
 ### Angular UI (`agentic-ui/`)
 
@@ -219,3 +281,7 @@ The `deps.xml` lists the LangChain4J stack to be added to `pom.xml`:
 - `langchain4j-reactor` — reactive/streaming support
 
 The `apps.properties` configures the OpenAI models and has a commented-out PostgreSQL datasource block for when pgvector is wired up.
+
+## TODO
+
+- [ ] **Add document dynamically to RAG** — expose an endpoint (e.g. `POST /documents`) that accepts a file upload, runs it through the multimodal ingestion pipeline (`loadDataIntoVectorStore`), and stores it in pgvector without restarting the app.

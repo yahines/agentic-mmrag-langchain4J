@@ -41,6 +41,16 @@ services:
     networks:
       - agentic-rag-chatbot-net
 
+  adminer:
+    container_name: adminer
+    image: adminer:latest
+    ports:
+      - '8080:8080'
+    networks:
+      - agentic-rag-chatbot-net
+    depends_on:
+      - pgvector
+
 volumes:
   agentic_rag_chatbot_data:
 
